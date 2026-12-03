@@ -6,7 +6,7 @@
 
 > 看到哪個網站用起來卡卡的，就寫一支小腳本把它改順。這裡是 [Will 保哥](https://www.facebook.com/will.fans/) 多年來累積的 [Tampermonkey](https://www.tampermonkey.net/) 使用者腳本 (Userscript) 合集，全部依「**應用場景**」分類，方便你直接找到現在想解決的那個問題。
 
-**74 個腳本** · **8 個應用場景** · 短網址：[tm.miniasp.com](https://tm.miniasp.com) · 授權：[MIT](LICENSE)
+**75 個腳本** · **8 個應用場景** · 短網址：[tm.miniasp.com](https://tm.miniasp.com) · 授權：[MIT](LICENSE)
 
 ---
 
@@ -19,7 +19,7 @@
 | | 分類 | 什麼時候會用到 | 腳本數 |
 | :---: | :--- | :--- | ---: |
 | 🤖 | [AI 工具增強](#ai-tools) | 每天在用 ChatGPT / Gemini / Claude / Felo / Coze 工作 | 19 |
-| 📖 | [中文閱讀、翻譯與排版](#chinese-reading) | 想簡轉繁、中英之間補空格、或只看文章主體 | 8 |
+| 📖 | [中文閱讀、翻譯與排版](#chinese-reading) | 想簡轉繁、補中英空格、遮蔽或替換關鍵字，或只看文章主體 | 9 |
 | 📄 | [內容擷取、Markdown 與網頁快照](#capture) | 把網頁變成 Markdown，或整頁快照發佈成公開連結 | 6 |
 | ☁️ | [Azure 與 GCP](#cloud) | 每天在 Azure DevOps、Azure Portal、GCP Console 上幹活 | 12 |
 | 🛠️ | [開發者工具與 GitHub 增強](#dev-tools) | 檢查連結、清掉追蹤碼、匯出 localStorage、強化 GitHub | 11 |
@@ -101,6 +101,7 @@
 | :---: | :--- | :--- |
 | <a href="https://github.com/doggy8088/TampermonkeyUserscripts/raw/main/src/SimplifiedToTraditionalChinese.user.js"><img src="images/install-icon.png" width="32" height="32" alt="安裝"></a> | 多奇中文簡繁轉換大師 | 自動偵測簡體頁面並轉成繁體，同時把中國大陸用語換成台灣說法 (含頁面標題與屬性值)；支援 SPA，連按 `stt` 可再次轉換 |
 | <a href="https://github.com/doggy8088/TampermonkeyUserscripts/raw/main/src/AddSpaceBetweenChineseAndEnglish.user.js"><img src="images/install-icon.png" width="32" height="32" alt="安裝"></a> | 為什麼你們就是不能加個空格呢？ | 自動在中文與英文、數字、符號之間補上空格，看得比較不痛苦 |
+| <a href="https://github.com/doggy8088/TampermonkeyUserscripts/raw/main/src/KeywordMosaic.user.js"><img src="images/install-icon.png" width="32" height="32" alt="安裝"></a> | 網頁關鍵字馬賽克與替換 | 選取文字後按右鍵新增馬賽克或替換規則。從 Tampermonkey 選單開啟「關鍵字｜管理規則」，即可用每行一條的方式批次設定。只填關鍵字會遮蔽，填 `關鍵字 → 替換文字` 會替換，規則跨網站共用。 |
 | <a href="https://github.com/doggy8088/TampermonkeyUserscripts/raw/main/src/ClaudeFixChinesePunctuationMarks.user.js"><img src="images/install-icon.png" width="32" height="32" alt="安裝"></a> | [Claude](https://claude.ai/): 自動校正標點符號 | 修正 Claude 聊天介面上的全形／半形標點，並補上中英之間的空格 |
 | <a href="https://github.com/doggy8088/TampermonkeyUserscripts/raw/main/src/LanguageSwitcher.user.js"><img src="images/install-icon.png" width="32" height="32" alt="安裝"></a> | 中、英文網頁切換器 | `alt+s` 在目前網頁的中文版與英文版之間切換 |
 | <a href="https://github.com/doggy8088/TampermonkeyUserscripts/raw/main/src/ImmersiveTranslateAutoFix.user.js"><img src="images/install-icon.png" width="32" height="32" alt="安裝"></a> | 沉浸式翻譯: 修正翻譯後樣式跑掉的問題 | 把譯文中殘留的 `**` 粗體與反引號行內程式碼標記，換成正確的 HTML 樣式 |
