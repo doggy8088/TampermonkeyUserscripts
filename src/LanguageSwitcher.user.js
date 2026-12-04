@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         中、英文網頁切換器
-// @version      1.20.0
+// @version      1.21.0
 // @description  按下 alt+s 快速鍵就會自動將目前網頁切換至中文版或英文版
 // @license      MIT
 // @homepage     https://blog.miniasp.com/
@@ -147,7 +147,7 @@
         return false;
     };
 
-    // Google Antigravity 文件站（antigravity.google）
+    // Google Antigravity 文件站的「子網域」（*.antigravity.google）
     // 設計意圖：這個站的語言「不在網址裡」（沒有 /zh-tw/ 路徑，也沒有 ?hl= 參數），
     // 切換語言後 URL 完全不變，所以沒辦法像其他站一樣改寫網址，只能操作右上角的語言選單。
     // 選單元件的實作細節（實測 https://antigravity.google/docs/customization-discovery/）：
@@ -158,9 +158,15 @@
     // 讓 Alt+S 永遠在「繁體中文 <-> 英文」之間來回。
     // 找不到選單（頁面尚未載入完成、或行銷頁沒有選單）就回傳 false，讓後面的規則照常接手，
     // 避免吃掉按鍵卻什麼事都沒發生。
+    // 為什麼只處理子網域、刻意放掉主網域 antigravity.google：
+    //   主網域現在有一個路徑結構完全相同的正體中文鏡像站（antigravity.gh.miniasp.com），
+    //   Alt+S 改為直接在「官網 <-> 鏡像站」之間導向（見下方 mappingRules 的 Antigravity 規則）。
+    //   好處是切換後 URL 會跟著變，可以分享、可以加書籤；頁面內選單切換後網址完全不變，辦不到。
+    //   這條規則在 applyFirstMatch() 中排在 mappingRules「之前」，若連主網域也攔截，
+    //   「antigravity.google -> 鏡像站」這個方向就永遠不會被觸發，所以這裡只保留沒有鏡像站的子網域。
     const antigravityRule = () => {
         const host = getLowercaseHostname();
-        if (host !== 'antigravity.google' && !host.endsWith('.antigravity.google')) return false;
+        if (!host.endsWith('.antigravity.google')) return false;
 
         const selector = document.querySelector('[data-language-selector]');
         if (!selector) return false;
@@ -370,13 +376,24 @@
         // Blob pages (file view)
         () => replaceHref(/^https?:\/\/github\.com\/github\/copilot-cli\/blob\/main\//i, 'https://github.com/doggy8088/copilot-cli/blob/zh-tw/'),
         () => replaceHref(/^https?:\/\/github\.com\/doggy8088\/copilot-cli\/blob\/zh-tw\//i, 'https://github.com/github/copilot-cli/blob/main/'),
+
+        // Google Antigravity（英文官網 <-> 正體中文鏡像站）
+        // https://antigravity.google/docs/xxx/ <-> https://antigravity.gh.miniasp.com/docs/xxx/
+        // 設計意圖：官網自己的語言切換只存在用戶端、URL 不會變，切換後的頁面無法分享；鏡像站則是
+        // 整站的正體中文版，路徑結構與官網完全相同（實測 /、/pricing/、/docs/customization-discovery/ 兩邊都存在），
+        // 所以直接用 setHostIf 換 host 即可，path、query string、hash 都會原樣保留，不必改寫路徑。
+        // 比對字串刻意包含開頭的「//」與結尾的「/」，只命中主網域本身：
+        //   - 不會誤撞 www.antigravity.google（官網載入後會自己導回主網域）
+        //   - 也不會誤撞 *.antigravity.google 子網域（那些仍交給上方 antigravityRule 處理）
+        () => setHostIf(getCurrentUrl().indexOf('//antigravity.google/') >= 0, 'antigravity.gh.miniasp.com'),
+        () => setHostIf(getCurrentUrl().indexOf('//antigravity.gh.miniasp.com/') >= 0, 'antigravity.google'),
     ];
 
     function applyFirstMatch() {
         // 1) Wikipedia 語言切換（若命中直接返回）
         if (wikipediaRule()) return true;
 
-        // 1.1) Google Antigravity 文件站（語言存在用戶端，需操作語言選單）
+        // 1.1) Google Antigravity 子網域（語言存在用戶端，需操作語言選單；主網域改走下方 2) 的鏡像站映射）
         if (antigravityRule()) return true;
 
         // 2) 網站映射（成對規則）
