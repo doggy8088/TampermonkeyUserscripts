@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Azure DevOps: 完整預覽 Repos 中的 HTML、Markdown、PDF、Excel 與 Word 檔案
-// @version      0.4.3
+// @version      0.4.4
 // @description  在 Azure DevOps Repos 的檔案頁籤列右側加上「完整預覽 (內嵌)」與「完整預覽 (全螢幕)」按鈕，於隔離的 sandbox iframe 中以啟用 JavaScript 的方式預覽 HTML 檔；開啟 .md 檔時改為「Markdown 預覽」，以支援深淺色、側邊目錄、程式碼上色與 mermaid 的排版取代內建預覽；開啟 .pdf 檔時改為「PDF 預覽」，用 Chrome 內建的 PDF 檢視器顯示；開啟 .xlsx / .docx / .pptx 檔時改為「Excel 預覽」/「Word 預覽」/「PowerPoint 預覽」，以主題化唯讀表格與高保真版面顯示；工作項目附件預覽對話框中的 HTML / Markdown 附件直接顯示渲染結果
 // @license      MIT
 // @homepage     https://github.com/doggy8088/TampermonkeyUserscripts
@@ -78,38 +78,60 @@
 
     const WRAP_ID = '__ado_js_preview_wrap';          // 按鈕容器的 id，用來避免重複插入
     const FRAME_ATTR = 'data-ado-js-preview';          // 標記我們建立的 iframe，與 ADO 原生的區分
-    const LABELS = {
-        html: {
-            inline: '完整預覽 (內嵌)', inlineTitle: '在目前的預覽區塊以啟用 JavaScript 的方式顯示完整網頁',
-            window: '完整預覽 (全螢幕)', windowTitle: '在新視窗以啟用 JavaScript 的方式全螢幕預覽此 HTML',
-            windowSuffix: '完整預覽',
-        },
-        md: {
-            inline: 'Markdown 預覽 (內嵌)', inlineTitle: '在目前的預覽區塊以更易讀的排版顯示此 Markdown（支援深淺色、目錄、mermaid）',
-            window: 'Markdown 預覽 (全螢幕)', windowTitle: '在新視窗以更易讀的排版全螢幕預覽此 Markdown',
-            windowSuffix: 'Markdown 預覽',
-        },
-        pdf: {
-            inline: 'PDF 預覽 (內嵌)', inlineTitle: '在 Preview 頁籤用 Chrome 內建的 PDF 檢視器顯示此 PDF',
-            window: 'PDF 預覽 (全螢幕)', windowTitle: '在新視窗用 Chrome 內建的 PDF 檢視器全螢幕預覽此 PDF',
-            windowSuffix: 'PDF 預覽',
-        },
-        xlsx: {
-            inline: 'Excel 預覽 (內嵌)', inlineTitle: '在 Preview 頁籤以主題化的唯讀表格顯示此 Excel 工作簿',
-            window: 'Excel 預覽 (全螢幕)', windowTitle: '在新視窗以主題化的唯讀表格全螢幕預覽此 Excel 工作簿',
-            windowSuffix: 'Excel 預覽',
-        },
-        docx: {
-            inline: 'Word 預覽 (內嵌)', inlineTitle: '在 Preview 頁籤以高保真版面顯示此 Word 文件',
-            window: 'Word 預覽 (全螢幕)', windowTitle: '在新視窗以高保真版面全螢幕預覽此 Word 文件',
-            windowSuffix: 'Word 預覽',
-        },
-        pptx: {
-            inline: 'PowerPoint 預覽 (內嵌)', inlineTitle: '在 Preview 頁籤以高保真版面顯示此 PowerPoint 簡報',
-            window: 'PowerPoint 預覽 (全螢幕)', windowTitle: '在新視窗以高保真版面全螢幕預覽此 PowerPoint 簡報',
-            windowSuffix: 'PowerPoint 預覽',
-        },
+    // Tampermonkey 沒有擴充功能的語系 API，使用瀏覽器首選語言。
+    // 對照 ado-html-preview 的 _locales 維護按鈕文案，避免兩個版本的提示不同步。
+    const previewLocaleIndex = /^zh-(?:TW|Hant)(?:-|$)/i.test(navigator.language) ? 1 : 0;
+    const PREVIEW_MESSAGES = {
+        btnInlinePreview: ["$1 (inline)", "$1 (內嵌)"],
+        btnFullScreenPreview: ["$1 (full screen)", "$1 (全螢幕)"],
+        previewNameHtml: ["Full preview", "完整預覽"],
+        previewTooltipHtmlInline: ["Preview the full HTML page here with JavaScript enabled", "在目前的預覽區塊以啟用 JavaScript 的方式顯示完整網頁"],
+        previewTooltipHtmlFullScreen: ["Preview this HTML full screen in a new window with JavaScript enabled", "在新視窗以啟用 JavaScript 的方式全螢幕預覽此 HTML"],
+        previewNameMarkdown: ["Markdown preview", "Markdown 預覽"],
+        previewTooltipMarkdownInline: ["Preview this Markdown here with themes, a table of contents, and Mermaid diagrams", "在目前的預覽區塊以更易讀的排版顯示此 Markdown（支援深淺色、目錄、mermaid）"],
+        previewTooltipMarkdownFullScreen: ["Preview this Markdown full screen in a new window", "在新視窗以更易讀的排版全螢幕預覽此 Markdown"],
+        previewNamePdf: ["PDF preview", "PDF 預覽"],
+        previewTooltipPdfInline: ["Preview this PDF in the Preview tab using the browser's built-in PDF viewer", "在 Preview 頁籤用 Chrome 內建的 PDF 檢視器顯示此 PDF"],
+        previewTooltipPdfFullScreen: ["Preview this PDF full screen in a new window using the browser's built-in PDF viewer", "在新視窗用 Chrome 內建的 PDF 檢視器全螢幕預覽此 PDF"],
+        previewNameExcel: ["Excel preview", "Excel 預覽"],
+        previewTooltipExcelInline: ["Preview this Excel workbook as read-only tables in the Preview tab", "在 Preview 頁籤以主題化的唯讀表格顯示此 Excel 工作簿"],
+        previewTooltipExcelFullScreen: ["Preview this Excel workbook as read-only tables full screen in a new window", "在新視窗以主題化的唯讀表格全螢幕預覽此 Excel 工作簿"],
+        previewNameWord: ["Word preview", "Word 預覽"],
+        previewTooltipWordInline: ["Preview this Word document with its original layout in the Preview tab", "在 Preview 頁籤以高保真版面顯示此 Word 文件"],
+        previewTooltipWordFullScreen: ["Preview this Word document with its original layout full screen in a new window", "在新視窗以高保真版面全螢幕預覽此 Word 文件"],
+        previewNamePowerPoint: ["PowerPoint preview", "PowerPoint 預覽"],
+        previewTooltipPowerPointInline: ["Preview this PowerPoint presentation with its original layout in the Preview tab", "在 Preview 頁籤以高保真版面顯示此 PowerPoint 簡報"],
+        previewTooltipPowerPointFullScreen: ["Preview this PowerPoint presentation with its original layout full screen in a new window", "在新視窗以高保真版面全螢幕預覽此 PowerPoint 簡報"],
+        previewLoading: ["Loading…", "載入中…"],
+        previewRetry: ["Failed: $1 (try again)", "失敗：$1（再試一次）"],
+        previewTabMissing: ["The Preview tab could not be found", "找不到 Preview 頁籤"],
+        previewContentPending: ["The preview area is still loading", "Preview 區塊尚未出現"],
+        previewFileContentMissing: ["The file content area could not be found (.bolt-tabbar ~ .page-content). Please report this file page’s DOM.", "找不到檔案內容區塊（.bolt-tabbar ~ .page-content），請回報此檔案頁的 DOM"],
+        previewTabBarMissing: ["The tab bar could not be found. The Preview tab could not be created.", "找不到頁籤列，無法建立 Preview 頁籤"],
+        previewPopupBlocked: ["The browser blocked the pop-up. Allow pop-ups from dev.azure.com.", "瀏覽器攔截了彈出視窗，請允許 dev.azure.com 的彈出式視窗"],
     };
+    const message = (key, substitution) => {
+        const text = PREVIEW_MESSAGES[key][previewLocaleIndex];
+        return substitution == null ? text : text.replace('$1', () => substitution);
+    };
+    const PREVIEW_FORMATS = {
+        html: 'Html',
+        md: 'Markdown',
+        pdf: 'Pdf',
+        xlsx: 'Excel',
+        docx: 'Word',
+        pptx: 'PowerPoint',
+    };
+    const LABELS = Object.fromEntries(Object.entries(PREVIEW_FORMATS).map(([kind, format]) => {
+        const name = message(`previewName${format}`);
+        return [kind, {
+            inline: message('btnInlinePreview', name),
+            inlineTitle: message(`previewTooltip${format}Inline`),
+            window: message('btnFullScreenPreview', name),
+            windowTitle: message(`previewTooltip${format}FullScreen`),
+            windowSuffix: name,
+        }];
+    }));
     // mermaid 只在文件含圖時才由預覽文件自行載入；dev.azure.com 的 CSP 有 strict-dynamic，
     // 由帶 nonce 的 bootstrap 動態插入的 <script src> 可以通過
     const MERMAID_URL = 'https://cdn.jsdelivr.net/npm/mermaid@11.17.2/dist/mermaid.min.js';
@@ -5784,11 +5806,11 @@ scan(document.documentElement);
         const tab = document.querySelector('.bolt-tabbar #__bolt-tab-preview')
             || [...document.querySelectorAll('.bolt-tabbar [role="tab"]')]
                 .find((t) => /^preview$/i.test(t.textContent.trim()));
-        if (!tab) throw new Error('找不到 Preview 頁籤');
+        if (!tab) throw new Error(message('previewTabMissing'));
         tab.click();
 
         for (let i = 0; i < 40 && !(frame = find()); i++) await sleep(100);
-        if (!frame) throw new Error('Preview 區塊尚未出現，請再試一次');
+        if (!frame) throw new Error(message('previewContentPending'));
         return frame;
     }
 
@@ -5864,7 +5886,7 @@ scan(document.documentElement);
             if (pane) return pane;
             await sleep(100);
         }
-        throw new Error('找不到檔案內容區塊（.bolt-tabbar ~ .page-content），請回報此檔案頁的 DOM');
+        throw new Error(message('previewFileContentMissing'));
     }
 
     // 內嵌預覽（PDF / xlsx / docx / pptx 共用）：PDF 交給 Chrome 內建檢視器，xlsx / docx / pptx 交給各自的唯讀預覽文件
@@ -5882,7 +5904,7 @@ scan(document.documentElement);
         clearInlinePreview(); // 這次是最新的；若仍有舊預覽（例如同一檔案重按），先清掉
 
         const tab = ensureDocPreviewTab();
-        if (!tab) throw new Error('找不到頁籤列，無法建立 Preview 頁籤');
+        if (!tab) throw new Error(message('previewTabBarMissing'));
 
         const f = document.createElement('iframe');
         f.setAttribute(FRAME_ATTR, '1');
@@ -6093,7 +6115,7 @@ scan(document.documentElement);
             '_blank',
             `popup=1,left=0,top=0,width=${screen.availWidth},height=${screen.availHeight}`,
         );
-        if (!w) throw new Error('瀏覽器攔截了彈出視窗，請允許 dev.azure.com 的彈出式視窗');
+        if (!w) throw new Error(message('previewPopupBlocked'));
         // 斷開 opener：sandbox 內的腳本雖然跨域，仍可讀到 top.opener，避免它導向原本的 Azure DevOps 分頁
         w.opener = null;
 
@@ -6183,13 +6205,13 @@ scan(document.documentElement);
             'color:#fff;cursor:pointer;font-size:13px;line-height:1.4;white-space:nowrap';
         btn.addEventListener('click', async () => {
             btn.disabled = true;
-            btn.textContent = '載入中…';
+            btn.textContent = message('previewLoading');
             try {
                 await action();
                 btn.textContent = label;
             } catch (e) {
                 // 把錯誤直接顯示在按鈕上，不用開 console 也看得到原因
-                btn.textContent = `失敗：${e.message}（再試一次）`;
+                btn.textContent = message('previewRetry', String(e?.message ?? e));
             } finally {
                 btn.disabled = false;
             }
