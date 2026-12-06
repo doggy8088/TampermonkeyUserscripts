@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Azure DevOps: 完整預覽 Repos 中的 HTML、Markdown、PDF、Excel 與 Word 檔案
-// @version      0.4.4
+// @version      0.4.5
 // @description  在 Azure DevOps Repos 的檔案頁籤列右側加上「完整預覽 (內嵌)」與「完整預覽 (全螢幕)」按鈕，於隔離的 sandbox iframe 中以啟用 JavaScript 的方式預覽 HTML 檔；開啟 .md 檔時改為「Markdown 預覽」，以支援深淺色、側邊目錄、程式碼上色與 mermaid 的排版取代內建預覽；開啟 .pdf 檔時改為「PDF 預覽」，用 Chrome 內建的 PDF 檢視器顯示；開啟 .xlsx / .docx / .pptx 檔時改為「Excel 預覽」/「Word 預覽」/「PowerPoint 預覽」，以主題化唯讀表格與高保真版面顯示；工作項目附件預覽對話框中的 HTML / Markdown 附件直接顯示渲染結果
 // @license      MIT
 // @homepage     https://github.com/doggy8088/TampermonkeyUserscripts
@@ -6224,7 +6224,8 @@ scan(document.documentElement);
     // 偵測到對話框顯示 HTML / Markdown 附件時，改以 sandbox iframe 顯示渲染後的網頁 / Markdown 預覽，
     // 標題列另加「原始碼 / 預覽」切換鈕，隨時可回到 ADO 原本的原始碼檢視。
     //   - 附件網址：對話框只有檔名、沒有附件 id。以工作項目 REST API（$expand=relations）取 AttachedFile 關聯、
-    //     依 attributes.name 比對檔名；同名附件不只一份時，抓回內容與 ADO 已顯示的原始碼比對，挑出正確的那份。
+    //     依 attributes.name 比對檔名（寬鬆比對，見 looseText）；同名附件不只一份、或檔名比對不到時，
+    //     抓回內容與 ADO 已顯示的原始碼比對，挑出正確的那份。
     //   - 工作項目 id：網址 /_workitems/edit/{id}，或看板 / Backlog / 查詢開的對話框（?workitem={id}）。
     //   - 附件不在 repo 裡、沒有目錄：相對路徑的資源與連結無從解析，不內嵌資源、不就地換頁；
     //     預覽文件只注入 attachmentLinkScript（#錨點、外部連結開新分頁、Esc 關閉對話框）。
@@ -6294,16 +6295,29 @@ scan(document.documentElement);
         return res.text();
     }
 
-    // shown：ADO 對話框顯示的原始碼（只在同名附件不只一份時拿來比對）。取的是算 key 當下的值（見 attachmentKey），
+    // 對話框上的檔名與原始碼只能「寬鬆」比對：在中英文之間自動加空格的擴充功能（盤古之白類）會直接改寫 ADO 的 DOM 文字，
+    // 實測對話框標題 `2026-11-30-官網.html` 被改成 `2026-11-30 - 官網.html`，完全相等的比對就找不到附件。
+    // 兩端都去掉所有空白；另做 NFKC，容忍這類工具可能做的全形／半形標點轉換，也順帶吸收 CRLF / LF 的差異。
+    const looseText = (s) => String(s).normalize('NFKC').replace(/\s+/g, '');
+    const relationName = (x) => x.attributes?.name || '';
+
+    // shown：ADO 對話框顯示的原始碼（looseText 後；檔名不唯一時才有）。取的是算 key 當下的值（見 attachmentKey），
     // 組好的文件才會與 key 的指紋一致——抓檔期間使用者切到另一份同名附件也不會張冠李戴
     async function attachmentSource(id, name, shown) {
-        const rels = (await attachmentRelations(id)).filter((x) => x.attributes?.name === name);
-        if (!rels.length) throw new Error('找不到附件（可能尚未儲存工作項目）');
-        if (rels.length === 1) return fetchAttachmentText(rels[0].url, name);
-        const texts = await Promise.all(rels.map((x) => fetchAttachmentText(x.url, name)));
-        const target = shown != null ? shown.replace(/\r\n?/g, '\n') : null;
-        // React 建立文字節點保留 CRLF、HTML 解析則正規化成 LF，兩端都統一成 LF 再比對
-        return (target != null && texts.find((t) => t.replace(/\r\n?/g, '\n') === target)) || texts[0];
+        const all = await attachmentRelations(id);
+        const want = looseText(name);
+        let rels = all.filter((x) => looseText(relationName(x)) === want);
+        const byName = rels.length > 0;
+        if (rels.length === 1) return fetchAttachmentText(rels[0].url, relationName(rels[0]));
+        // 檔名比對不到：改在同類型（HTML / Markdown）的附件裡比對內容
+        if (!byName) rels = all.filter((x) => attKindOf(relationName(x)) === attKindOf(name));
+        if (!rels.length || (!byName && shown == null)) throw new Error('找不到附件（可能尚未儲存工作項目）');
+        // 抓檔時帶 API 上的真實檔名（不是對話框上可能被改寫的那個）
+        const texts = await Promise.all(rels.map((x) => fetchAttachmentText(x.url, relationName(x))));
+        const hit = shown != null ? texts.find((t) => looseText(t) === shown) : undefined;
+        if (hit != null) return hit;
+        if (byName) return texts[0];
+        throw new Error('找不到附件（可能尚未儲存工作項目）');
     }
 
     // 原始碼的簡短指紋（長度＋FNV-1a 32-bit），只用來區分同名附件的 key
@@ -6313,19 +6327,21 @@ scan(document.documentElement);
         return `${s.length}:${(h >>> 0).toString(36)}`;
     }
 
-    // 對話框目前顯示的附件的 key（att、attDocs 快取與各狀態集合都以它為準）：
+    // 對話框目前顯示的附件的 key（att、attDocs 快取與各狀態集合都以它為準）。檔名與原始碼都先過 looseText，
+    // 其他擴充功能事後改寫 DOM 文字（加空格）時 key 才不會跟著變、反覆重建預覽：
     //   - 檔名在工作項目內唯一：`${id}|${name}`
-    //   - 同名附件不只一份：再加上 ADO 顯示的原始碼指紋。左右切換同名附件時 key 才會不同，
+    //   - 同名附件不只一份，或檔名比對不到（改以內容比對）：再加上 ADO 顯示的原始碼指紋。左右切換同名附件時 key 才會不同，
     //     不會沿用上一份的預覽或 attDocs 快取；shown 是當下的原始碼，組檔時用它挑出對的那份
-    // 附件清單還沒取回（無法判斷是否重名），或重名但原始碼尚未顯示時回傳 null，等清單取回 / 下一次 DOM 變動再判斷。
+    // 附件清單還沒取回（無法判斷是否重名），或需要原始碼但尚未顯示時回傳 null，等清單取回 / 下一次 DOM 變動再判斷。
     function attachmentKey(id, p) {
         const list = attRelations?.id === id ? attRelations.list : null;
         if (!list) return null;
-        const base = `${id}|${p.name}`;
-        if (list.filter((x) => x.attributes?.name === p.name).length < 2) return { key: base, shown: null };
+        const name = looseText(p.name);
+        const base = `${id}|${name}`;
+        if (list.filter((x) => looseText(relationName(x)) === name).length === 1) return { key: base, shown: null };
         const pre = p.content.querySelector('pre');
-        if (!pre) return null;
-        const shown = pre.textContent.replace(/\r\n?/g, '\n');
+        const shown = pre ? looseText(pre.textContent) : '';
+        if (!shown) return null; // 原始碼還沒渲染出來：以空內容算出的 key 一定比對失敗，會誤記一筆「附件預覽失敗」
         return { key: `${base}|${textFingerprint(shown)}`, shown };
     }
 
@@ -6484,7 +6500,7 @@ document.addEventListener('keydown',function(e){
         if (!k) {
             // 還不能判斷是哪一份附件：清單取回中，或重名但原始碼尚未顯示（等 DOM 變動）就先等；
             // 清單還沒抓就先抓，回來後重新判斷。失敗記在 `${id}|${name}`，不在每次 DOM 變動時重試
-            const base = `${id}|${p.name}`;
+            const base = `${id}|${looseText(p.name)}`;
             if (attRelations?.id === id || attFailed.has(base)) return;
             attachmentRelations(id).then(
                 () => reconcileAttachmentPreview(),
