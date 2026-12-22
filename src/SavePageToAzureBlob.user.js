@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         網頁狀態與任意內容發佈到 Infinitybin
-// @version      0.7.0
+// @version      0.7.1
 // @description  透過 Tampermonkey 選單將目前網頁狀態或任意文字內容發佈到 Azure Blob Storage-backed Infinitybin，並設定正確檔名與 Content-Type；瀏覽容器內頁面時可在頁面底部直接刪除該頁面
 // @license      MIT
 // @homepage     https://blog.miniasp.com/
@@ -134,7 +134,9 @@
 //     再執行一次會把同一組介面附加第二份（例如分類頁籤變成兩排）。
 //   - 重播模式的限制：
 //     1. 需要能重新取得原始 HTML；內容完全由前端 API 產生的頁面（SPA 空殼）
-//        會被判定為空殼並自動降級為靜態快照，狀態提示條會說明原因
+//        會被判定為空殼並自動降級為靜態快照，狀態提示條會說明原因。
+//        資料直接寫在 inline <script> 裡、由腳本畫出內容的頁面不算空殼，會照常重播；
+//        但資料若放在外部腳本（例如 <script src="data.js">），仍可能被判定為空殼
 //     2. 快照裡的腳本若以相對網址自行抓取資料（fetch/XHR），仍會因跨來源而失敗
 //     3. <script type="module"> 只保留絕對網址載入，不內嵌（相對 import 會失效）
 //     4. 還原的是「原始頁面」的狀態，發佈當下的表單輸入、捲動位置、篩選結果
@@ -1323,9 +1325,31 @@
      *     像規格表這種「表格由 inline 腳本依內嵌資料產生」的頁面，原始 HTML 只有骨架，
      *     文字量可能只有目前頁面的 2 成，但重播完全正常（腳本會把表格重建出來）。
      *   - 真正該擋的是 SPA 空殼：原始文件幾乎沒有文字（<div id="root"></div> ＋ 一大包 JS），
-     *     重播只會得到空白頁。這種情況用「絕對文字量」判斷就夠了。
+     *     重播只會得到空白頁。
+     *   - 但「絕對文字量」只能找出嫌疑犯，不能直接定罪（0.7.1 的實際回報）：
+     *     一份課綱頁面把 51 萬字元的資料寫在 inline script 裡，HTML 骨架只有 113 字，
+     *     明明能完整重播，卻被當成空殼降級成靜態快照，使用者看到的症狀是
+     *     「用重播模式發佈後，所有 <script> 都消失了」。
+     *     因此低於門檻時還要再看 estimateEmbeddedContentCoverage()，
+     *     確認畫面內容不在原始文件裡，才真的判定為空殼。
      */
     const REPLAY_SHELL_MAX_TEXT_LENGTH = 200;
+
+    /**
+     * 畫面文字有多少比例能在原始文件的 inline script 中找到，才算「資料已內嵌」。
+     *
+     * 取一半而不是要求接近 100%：畫面上總有腳本組合出來的文字（例如「顯示 5 / 1,090 筆」），
+     * 不會原封不動出現在原始碼裡；反過來，內容來自 API 的頁面吻合率會趨近於 0，
+     * 兩者差距很大，門檻不需要精準。
+     */
+    const EMBEDDED_CONTENT_MIN_COVERAGE = 0.5;
+
+    // 最多抽樣幾段畫面文字來比對。每一段都要在整份 inline script（可能數十萬字元）中搜尋，
+    // 抽樣可讓大型頁面的檢查時間維持固定上限，不會讓發佈流程卡住。
+    const EMBEDDED_CONTENT_MAX_SAMPLES = 200;
+
+    // 太短的文字（「國語」、「1」、「OK」）在任何腳本裡都可能碰巧出現，沒有鑑別力，不列入比對。
+    const EMBEDDED_CONTENT_MIN_TEXT_LENGTH = 6;
 
     /**
      * 低於這個內容比例時，仍允許重播，只在狀態提示條提醒「可能需要改用靜態快照」。
@@ -1356,6 +1380,70 @@
     }
 
     /**
+     * 估算「目前畫面上的文字」有多少比例已經寫在原始文件的 inline script 裡。
+     *
+     * 設計意圖：
+     *   - 這是空殼判斷真正想問的問題：「內容在不在這份檔案裡？」
+     *     在檔案裡（const data = [...] 再由腳本畫出來）→ 重播能完整重建；
+     *     不在檔案裡（執行後才向 API 要）→ 重播只會得到空白頁。
+     *   - 不能改成「inline script 很長就放行」：SPA 空殼也常內嵌大段路由表或模板字串，
+     *     長度無法區分兩者，必須拿畫面上實際出現的文字去比對。
+     *   - 以字數加權而不是以段數計算：SPA 的選單標籤可能剛好都在內嵌的路由表裡，
+     *     段數很多但字數很少；真正的內文來自 API 時，加權後的比例仍會很低。
+     *   - 含有外部 module 腳本的頁面一律回傳 0（視為無法確認）：重播模式不會內嵌 module，
+     *     快照換了來源之後很可能因 CORS 載入失敗，就算資料在檔案裡也沒有程式能畫出來，
+     *     這種頁面維持原本的保守行為比較安全。
+     *
+     * @param {Element} sourceRoot - 尚未執行腳本的原始文件根節點（不會被修改）
+     * @returns {number} 0～1 的比例；沒有 inline script 或沒有可比對的文字時回傳 0
+     */
+    function estimateEmbeddedContentCoverage(sourceRoot) {
+        if (!document.body || sourceRoot.querySelector('script[type="module" i][src]')) return 0;
+
+        // 兩邊都去除空白再比對，才不會因為 HTML 排版或字串內的換行而對不起來。
+        const stripWhitespace = text => text.replace(/\s+/g, '');
+
+        // 腳本裡的字串可能經過跳脫（JSON 序列化常把中文輸出成 \uXXXX、把引號輸出成 \"），
+        // 畫面上看到的則是還原後的文字，因此先還原常見的跳脫序列。
+        const scriptText = stripWhitespace(
+            [...sourceRoot.querySelectorAll('script:not([src])')]
+                .map(el => el.textContent)
+                .join('\n')
+                .replace(/\\(?:u([0-9a-f]{4})|([nrt])|(.))/gi, (_, hex, whitespace, char) => {
+                    if (hex) return String.fromCharCode(parseInt(hex, 16));
+                    return whitespace ? ' ' : char;
+                })
+        );
+        if (!scriptText) return 0;
+
+        // 以文字節點為單位蒐集：腳本通常一個欄位填一個節點，最容易對應回原始資料。
+        // 用 Set 去除重複，避免每列都有的固定字樣（例如「必修」）左右結果。
+        const ignoredSelector = `script, style, noscript, template, #__save_azure_status_bar__, #${DELETE_BAR_ELEMENT_ID}`;
+        const uniqueTexts = new Set();
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+            const node = walker.currentNode;
+            const text = stripWhitespace(node.data);
+            if (text.length < EMBEDDED_CONTENT_MIN_TEXT_LENGTH) continue;
+            if (node.parentElement?.closest(ignoredSelector)) continue;
+            uniqueTexts.add(text);
+        }
+
+        // 等距抽樣而非只取開頭：頁面開頭多半是導覽列與標題，不能代表主要內容；
+        // 也不用亂數，讓同一個頁面每次發佈都得到相同的判定結果。
+        const texts = [...uniqueTexts];
+        const step = Math.max(1, Math.ceil(texts.length / EMBEDDED_CONTENT_MAX_SAMPLES));
+        let sampledLength = 0;
+        let matchedLength = 0;
+        for (let i = 0; i < texts.length; i += step) {
+            sampledLength += texts[i].length;
+            if (scriptText.includes(texts[i])) matchedLength += texts[i].length;
+        }
+
+        return sampledLength > 0 ? matchedLength / sampledLength : 0;
+    }
+
+    /**
      * 重播模式：重新取得「尚未執行腳本」的原始 HTML，作為快照的根節點。
      *
      * 設計意圖：
@@ -1369,7 +1457,8 @@
      * @param {string} pageUrl - 目前頁面網址（同時是重新取得原始文件的網址）
      * @param {function} progress - 進度回呼
      * @returns {Promise<{root: Element, contentRatio: number}>}
-     *   原始文件的根節點，以及它的可讀文字量相對目前頁面的比例
+     *   原始文件的根節點，以及原始文件能提供目前頁面多少比例的內容
+     *   （取「HTML 可讀文字量」與「inline script 內嵌資料」兩者中較高的比例）
      * @throws {Error} 無法重抓、不是 HTML、或研判為空白空殼時
      */
     async function createReplaySnapshotRoot(pageUrl, progress) {
@@ -1400,18 +1489,32 @@
             throw new Error('無法解析原始文件');
         }
 
-        // 空殼判斷：目前頁面明明有內容，原始文件卻幾乎沒有可讀文字，代表內容是
-        // 執行後才從 API 抓回來的，重播只會得到空白頁，因此改走靜態快照。
+        // 空殼判斷：目前頁面明明有內容，原始文件卻幾乎沒有可讀文字，而且畫面上的文字
+        // 也不在 inline script 裡，代表內容是執行後才從 API 抓回來的，
+        // 重播只會得到空白頁，因此改走靜態快照。
         // 目前頁面本身也很空（例如空白頁、純圖片頁）時不做判斷，避免誤殺。
         const liveLength = estimateContentTextLength(document.documentElement);
         const sourceLength = estimateContentTextLength(root);
-        if (liveLength >= 1000 && sourceLength <= REPLAY_SHELL_MAX_TEXT_LENGTH) {
+        const textRatio = liveLength > 0 ? sourceLength / liveLength : 1;
+
+        // 只有 HTML 文字比例偏低時才需要比對 inline script；一般頁面不必付出這個成本。
+        const embeddedCoverage = textRatio < REPLAY_CONTENT_WARNING_RATIO
+            ? estimateEmbeddedContentCoverage(root)
+            : 0;
+
+        if (
+            liveLength >= 1000 &&
+            sourceLength <= REPLAY_SHELL_MAX_TEXT_LENGTH &&
+            embeddedCoverage < EMBEDDED_CONTENT_MIN_COVERAGE
+        ) {
             throw new Error(`原始文件幾乎沒有可讀內容（${sourceLength} 字），研判為前端動態產生的頁面`);
         }
 
         return {
             root,
-            contentRatio: liveLength > 0 ? sourceLength / liveLength : 1
+            // 資料已內嵌的頁面取較高的比例，否則會在重播完全正常的情況下，
+            // 仍警告「可讀內容只有目前頁面的 0%」，誤導使用者改用靜態快照。
+            contentRatio: Math.max(textRatio, embeddedCoverage)
         };
     }
 
