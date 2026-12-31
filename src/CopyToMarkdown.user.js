@@ -2891,10 +2891,21 @@
     lastKeyboardCopyAt = 0;
     return isRecent;
   }
+  function isSelectionInsideCodeMirror(selection) {
+    if (!selection || selection.rangeCount === 0) {
+      return false;
+    }
+    const container = selection.getRangeAt(0).commonAncestorContainer;
+    const element = typeof container.closest === "function" ? container : container.parentElement;
+    return !!element && !!element.closest(".cm-content");
+  }
   function shouldSkipCopyEvent(event, selection) {
     const isKeyboardCopy = consumeRecentKeyboardCopy();
     const target = event.target;
-    if (target && typeof target.closest === "function" && target.closest("input, textarea, .cm-content")) {
+    if (target && typeof target.closest === "function" && target.closest("input, textarea")) {
+      return true;
+    }
+    if (isSelectionInsideCodeMirror(selection)) {
       return true;
     }
     const hasSelection = !!selection && selection.rangeCount > 0 && !selection.isCollapsed;

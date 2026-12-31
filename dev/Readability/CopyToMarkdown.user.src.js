@@ -88,6 +88,29 @@ function consumeRecentKeyboardCopy() {
 }
 
 /**
+ * 判斷選取範圍是否完全位於 CodeMirror 6 編輯區內。
+ *
+ * CodeMirror 6 只把可見範圍附近的行畫進 DOM，DOM 的選取範圍不等於使用者選取的內容：在長文件中全選後複製，
+ * 從 DOM 只取得到畫面上的那幾十行，其餘內容會無聲遺失。只有編輯器自己的 copy 處理函式知道完整的選取內容，
+ * 而它在 event.defaultPrevented 時不會執行，所以本腳本必須完全放手，不能只是補上換行（issue #25）。
+ *
+ * - 刻意檢查整個選取範圍，不看 event.target：target 只反映選取範圍在文件順序上的起點。從後面的段落往回拖曳，
+ *   選進文章內嵌的 CodeMirror 程式碼區塊時，target 會落在編輯器內，但選取範圍包含編輯器以外的內容，
+ *   編輯器不會處理這次複製；若因此略過，使用者就拿不到 Markdown，所以這種選取仍由本腳本處理。
+ * - 刻意比對內容元素 `.cm-content`，不用外層的 `.cm-editor`：提示框、搜尋面板等也在 `.cm-editor` 裡，
+ *   但它們是一般的 DOM 內容，選取後複製仍應照常轉成 Markdown。
+ */
+function isSelectionInsideCodeMirror(selection) {
+    if (!selection || selection.rangeCount === 0) {
+        return false;
+    }
+    const container = selection.getRangeAt(0).commonAncestorContainer;
+    // 選取範圍在同一個文字節點內時，commonAncestorContainer 就是該文字節點，它沒有 closest()，改從父元素找起。
+    const element = typeof container.closest === 'function' ? container : container.parentElement;
+    return !!element && !!element.closest('.cm-content');
+}
+
+/**
  * 判斷這次 copy 事件是否應該完全交還給瀏覽器（或網站自己的複製邏輯）處理。
  *
  * 這支腳本以全站萬用的 @match 套用在所有網站，以「捕獲階段」監聽 document 的 copy 事件，並且會
@@ -99,9 +122,7 @@ function consumeRecentKeyboardCopy() {
  *    原本的程式因此取不到使用者真正選取的文字，誤判為「沒有選取」而改用 Readability 擷取整頁文章，
  *    結果使用者在輸入框複製的一小段文字被換成整篇文章。網站「複製」按鈕常見的實作（例如
  *    clipboard.js）也是先選取一個隱藏的 <textarea> 再執行 document.execCommand('copy')，同樣會被蓋掉。
- *    在 CodeMirror 6 編輯區（.cm-content）中複製也一律略過，理由相同：DOM 的選取範圍不等於使用者選取的內容。
- *    CodeMirror 6 只把可見範圍附近的行畫進 DOM，在長文件中全選後複製，從 DOM 只取得到畫面上的那幾十行，
- *    其餘內容會無聲遺失；只有編輯器自己的 copy 處理函式知道完整的選取內容（issue #25）。
+ *    選取範圍完全位於 CodeMirror 6 編輯區內時也一律略過，理由相同，詳見 isSelectionInsideCodeMirror()。
  * 2. 頁面上沒有任何實際的選取範圍（rangeCount 為 0，或選取範圍已收合成游標）：
  *    - 如果使用者剛剛（KEYBOARD_COPY_WINDOW_MS 內）親手按下 Ctrl+C／Cmd+C，代表使用者主動要求複製，
  *      保留原本「沒有選取就把整頁文章轉成 Markdown 複製」的既有行為，讓習慣這個用法的使用者不受影響。
@@ -127,13 +148,12 @@ function shouldSkipCopyEvent(event, selection) {
     // 以「是否有 closest() 方法」判斷 target 是不是元素（文字節點、document 都沒有這個方法），
     // 刻意不引用全域的 Node / Element：打包進來的 turndown 在同一個作用域內宣告了名為 Node 的函式，
     // 直接比對 Node.ELEMENT_NODE 很容易在日後調整程式時被同名識別字遮蔽而失效。
-    //
-    // `.cm-content` 是 CodeMirror 6 掛載 copy 處理函式的內容元素。該處理函式會先檢查 event.defaultPrevented，
-    // 本腳本只要呼叫過 preventDefault()，編輯器就不會再寫入正確的內容，所以必須在這裡就完全放手。
-    // 刻意不用外層的 `.cm-editor`：提示框、搜尋面板等也在 `.cm-editor` 裡，但它們是一般的 DOM 內容，
-    // 選取後複製仍應照常轉成 Markdown。
     const target = event.target;
-    if (target && typeof target.closest === 'function' && target.closest('input, textarea, .cm-content')) {
+    if (target && typeof target.closest === 'function' && target.closest('input, textarea')) {
+        return true;
+    }
+
+    if (isSelectionInsideCodeMirror(selection)) {
         return true;
     }
 
