@@ -88,6 +88,29 @@ function consumeRecentKeyboardCopy() {
 }
 
 /**
+ * 判斷選取範圍是否完全位於 CodeMirror 6 編輯區內。
+ *
+ * CodeMirror 6 只把可見範圍附近的行畫進 DOM，DOM 的選取範圍不等於使用者選取的內容：在長文件中全選後複製，
+ * 從 DOM 只取得到畫面上的那幾十行，其餘內容會無聲遺失。只有編輯器自己的 copy 處理函式知道完整的選取內容，
+ * 而它在 event.defaultPrevented 時不會執行，所以本腳本必須完全放手，不能只是補上換行（issue #25）。
+ *
+ * - 刻意檢查整個選取範圍，不看 event.target：target 只反映選取範圍在文件順序上的起點。從後面的段落往回拖曳，
+ *   選進文章內嵌的 CodeMirror 程式碼區塊時，target 會落在編輯器內，但選取範圍包含編輯器以外的內容，
+ *   編輯器不會處理這次複製；若因此略過，使用者就拿不到 Markdown，所以這種選取仍由本腳本處理。
+ * - 刻意比對內容元素 `.cm-content`，不用外層的 `.cm-editor`：提示框、搜尋面板等也在 `.cm-editor` 裡，
+ *   但它們是一般的 DOM 內容，選取後複製仍應照常轉成 Markdown。
+ */
+function isSelectionInsideCodeMirror(selection) {
+    if (!selection || selection.rangeCount === 0) {
+        return false;
+    }
+    const container = selection.getRangeAt(0).commonAncestorContainer;
+    // 選取範圍在同一個文字節點內時，commonAncestorContainer 就是該文字節點，它沒有 closest()，改從父元素找起。
+    const element = typeof container.closest === 'function' ? container : container.parentElement;
+    return !!element && !!element.closest('.cm-content');
+}
+
+/**
  * 判斷這次 copy 事件是否應該完全交還給瀏覽器（或網站自己的複製邏輯）處理。
  *
  * 這支腳本以全站萬用的 @match 套用在所有網站，以「捕獲階段」監聽 document 的 copy 事件，並且會
@@ -99,6 +122,7 @@ function consumeRecentKeyboardCopy() {
  *    原本的程式因此取不到使用者真正選取的文字，誤判為「沒有選取」而改用 Readability 擷取整頁文章，
  *    結果使用者在輸入框複製的一小段文字被換成整篇文章。網站「複製」按鈕常見的實作（例如
  *    clipboard.js）也是先選取一個隱藏的 <textarea> 再執行 document.execCommand('copy')，同樣會被蓋掉。
+ *    選取範圍完全位於 CodeMirror 6 編輯區內時也一律略過，理由相同，詳見 isSelectionInsideCodeMirror()。
  * 2. 頁面上沒有任何實際的選取範圍（rangeCount 為 0，或選取範圍已收合成游標）：
  *    - 如果使用者剛剛（KEYBOARD_COPY_WINDOW_MS 內）親手按下 Ctrl+C／Cmd+C，代表使用者主動要求複製，
  *      保留原本「沒有選取就把整頁文章轉成 Markdown 複製」的既有行為，讓習慣這個用法的使用者不受影響。
@@ -107,7 +131,8 @@ function consumeRecentKeyboardCopy() {
  *      原本會搶先把整頁文章寫進 text/html、text/markdown，再用 GM_setClipboard() 寫入整頁純文字，
  *      導致網站要複製的內容消失；這類複製一律略過。
  * 3. 在可編輯區（contenteditable、designMode）中沒有選取任何內容就按下複製（略過）：交還給編輯器自己的
- *    複製行為（例如程式碼編輯器在沒有選取時複製整行），不以整頁文章覆蓋。可編輯區中有選取時則照常轉換。
+ *    複製行為（例如程式碼編輯器在沒有選取時複製整行），不以整頁文章覆蓋。可編輯區中有選取時則照常轉換
+ *    （第 1 點的 CodeMirror 6 除外）。
  *
  * 需要略過時直接 return，不呼叫 preventDefault()，讓瀏覽器與網站原本的複製行為完全不受影響。
  * 腳本說明中「在網頁選取文字範圍後，按下 Ctrl+C」的正常使用流程則完全不變。
@@ -128,6 +153,10 @@ function shouldSkipCopyEvent(event, selection) {
         return true;
     }
 
+    if (isSelectionInsideCodeMirror(selection)) {
+        return true;
+    }
+
     const hasSelection = !!selection && selection.rangeCount > 0 && !selection.isCollapsed;
     if (!hasSelection && !isKeyboardCopy) {
         return true;
@@ -139,7 +168,8 @@ function shouldSkipCopyEvent(event, selection) {
     //    也會自行決定要放進剪貼簿的內容；而不是把整頁文章轉成 Markdown。原本這種情況會被第 2 點的
     //    鍵盤複製判斷放行，捕獲階段的監聽器搶先 preventDefault()，蓋掉編輯器的原生複製結果。
     //    刻意只略過「沒有選取」的情況：在可編輯區中選取文字後複製，仍維持把選取範圍轉成 Markdown 的
-    //    既有行為，這是本腳本的主要用途，全面排除可編輯區會讓使用者失去這個功能。
+    //    既有行為，這是本腳本的主要用途，全面排除可編輯區會讓使用者失去這個功能
+    //    （CodeMirror 6 是唯一例外，已在前面略過）。
     //    以 isContentEditable 判斷：它會沿用祖先的 contenteditable 設定，也能正確處理
     //    contenteditable="false" 的唯讀區塊與 designMode 開啟的文件；另外直接檢查 designMode，
     //    涵蓋 target 不是元素（例如 document 本身）的情況。
@@ -264,6 +294,23 @@ function getPlainTextFromHTML(html) {
     return normalizeSpacesToAscii(text || '').trim();
 }
 
+/**
+ * 取得要寫入剪貼簿的純文字（text/plain）。
+ *
+ * 有選取內容時使用 Selection.toString()：它由瀏覽器依實際排版產生文字，會在區塊元素與 <br> 的位置換行，
+ * 結果與沒有安裝本腳本時的原生複製一致。原本一律從 HTML 取 textContent，而 textContent 只會串接文字節點，
+ * `<div>a</div><div>b</div>`、`<p>a</p><p>b</p>`、`a<br>b` 都會變成 `ab`，多行內容貼到純文字編輯器後
+ * 全部擠成一行（issue #25）。
+ * 刻意不自行走訪 HTML 補換行：元素是否換行取決於頁面的 CSS（display、white-space），離開頁面後就無從判斷。
+ *
+ * 沒有選取內容（整頁 Readability 後備），或選取範圍沒有可見文字時，toString() 會是空字串，
+ * 這時維持原本從 HTML 取純文字的做法。
+ */
+function getPlainText(selection, html) {
+    const selectedText = selection ? normalizeSpacesToAscii(selection.toString()).trim() : '';
+    return selectedText || getPlainTextFromHTML(html);
+}
+
 // 以捕獲階段記錄使用者的鍵盤複製快速鍵，供 copy 事件判斷是否啟用整頁後備邏輯（詳見 shouldSkipCopyEvent()）。
 document.addEventListener('keydown', rememberKeyboardCopy, true);
 
@@ -291,7 +338,7 @@ document.addEventListener('copy', function (event) {
 
             markdown = normalizeSpacesToAscii(markdown);
 
-            const plainText = getPlainTextFromHTML(html);
+            const plainText = getPlainText(window.getSelection(), html);
 
             if (!!event && !!event.clipboardData) {
                 event.preventDefault();
