@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         在網頁複製內容時，自動將 text/markdown 的內容寫入剪貼簿
-// @version      0.2.0
+// @version      0.2.1
 // @description  在網頁選取文字範圍後，使用者按下 Ctrl+C 複製內容，就可以將選取範圍的 HTML 轉成 Markdown 格式並寫入剪貼簿
 // @license      MIT
 // @homepage     https://blog.miniasp.com/
@@ -2894,7 +2894,7 @@
   function shouldSkipCopyEvent(event, selection) {
     const isKeyboardCopy = consumeRecentKeyboardCopy();
     const target = event.target;
-    if (target && typeof target.closest === "function" && target.closest("input, textarea")) {
+    if (target && typeof target.closest === "function" && target.closest("input, textarea, .cm-content")) {
       return true;
     }
     const hasSelection = !!selection && selection.rangeCount > 0 && !selection.isCollapsed;
@@ -2975,6 +2975,10 @@
     const text = doc.body ? doc.body.textContent : "";
     return normalizeSpacesToAscii(text || "").trim();
   }
+  function getPlainText(selection, html) {
+    const selectedText = selection ? normalizeSpacesToAscii(selection.toString()).trim() : "";
+    return selectedText || getPlainTextFromHTML(html);
+  }
   document.addEventListener("keydown", rememberKeyboardCopy, true);
   document.addEventListener("copy", function(event) {
     if (shouldSkipCopyEvent(event, window.getSelection())) {
@@ -2990,7 +2994,7 @@
         markdown = markdown.replace(/^(\s*[-*+])\s*\n\s+/gm, "$1 ");
         markdown = markdown.replace(/^(\s*[-*+]\s+.*?)[ \t]+$/gm, "$1");
         markdown = normalizeSpacesToAscii(markdown);
-        const plainText = getPlainTextFromHTML(html);
+        const plainText = getPlainText(window.getSelection(), html);
         if (!!event && !!event.clipboardData) {
           event.preventDefault();
           event.clipboardData.setData("text/plain", plainText);

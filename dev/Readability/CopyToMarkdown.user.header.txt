@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         在網頁複製內容時，自動將 text/markdown 的內容寫入剪貼簿
-// @version      0.2.0
+// @version      0.2.1
 // @description  在網頁選取文字範圍後，使用者按下 Ctrl+C 複製內容，就可以將選取範圍的 HTML 轉成 Markdown 格式並寫入剪貼簿
 // @license      MIT
 // @homepage     https://blog.miniasp.com/
